@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Stream-Chat</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body { font-family: Arial, sans-serif; background: #1a1a2e; color: #eee; height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+        h1 { margin-bottom: 20px; color: #e94560; font-size: 1.8rem; }
+        .contenedor { background: #16213e; border-radius: 12px; padding: 20px; width: 500px; box-shadow: 0 8px 32px rgba(0,0,0,0.4); }
+        .config { display: flex; gap: 10px; margin-bottom: 15px; }
+        .config input { flex: 1; padding: 8px; border-radius: 6px; border: 1px solid #444; background: #0f3460; color: #eee; }
+        .mensajes { height: 300px; overflow-y: auto; background: #0f3460; border-radius: 8px; padding: 12px; margin-bottom: 10px; }
+        .mensaje { padding: 6px 10px; margin-bottom: 6px; border-radius: 6px; background: #1a4a7a; }
+        .mensaje .autor { font-weight: bold; color: #e94560; font-size: 0.85rem; }
+        .mensaje .texto { font-size: 0.95rem; }
+        .mensaje .hora { font-size: 0.75rem; color: #888; float: right; }
+        .typing-indicator { height: 24px; color: #aaa; font-style: italic; font-size: 0.85rem; margin-bottom: 8px; padding-left: 4px; }
+        .entrada { display: flex; gap: 8px; }
+        .entrada input { flex: 1; padding: 10px; border-radius: 6px; border: none; background: #0f3460; color: #eee; font-size: 1rem; }
+        .entrada button { padding: 10px 18px; background: #e94560; color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 1rem; }
+        .entrada button:hover { background: #c73652; }
+        .estado-ws { font-size: 0.75rem; margin-top: 10px; color: #666; }
+        .conectado { color: #4caf50; }
+        .desconectado { color: #f44336; }
+    </style>
+</head>
+<body>
+    <h1>💬 Stream-Chat</h1>
+    <div class="contenedor">
+        <div class="config">
+            <input type="text" id="usuario" placeholder="Tu nombre" value="Ana">
+            <input type="text" id="grupo" placeholder="Grupo" value="GrupoA">
+        </div>
+        <div class="mensajes" id="mensajes"></div>
+        <div class="typing-indicator" id="typing"></div>
+        <div class="entrada">
+            <input type="text" id="inputMensaje" placeholder="Escribe un mensaje..." autocomplete="off">
+            <button onclick="enviarMensaje()">Enviar</button>
+        </div>
+        <div class="estado-ws">
+            Mensajes WS: <span id="estadoChat" class="desconectado">Desconectado</span> |
+            Estado WS: <span id="estadoStatus" class="desconectado">Desconectado</span>
+        </div>
+    </div>
+
+    <script>
+        // ============================================================
+        // CONEXION A DOS WEBSOCKETS SIMULTANEOS
+        // WS 1: Mensajes de chat (puerto 8081)
+        // WS 2: Estados "está escribiendo" (puerto 8082)
+        // ============================================================
+        let wsChat = null;
+        let wsStatus = null;
+        let typingTimeout = null;
+        const typingUsers = new Map();
+
+        function conectarWebSockets() {
+            // WebSocket 1: Mensajes reales
+            wsChat = new WebSocket("ws://localhost:8085");
+            wsChat.onopen = () => {
+                document.getElementById("estadoChat").textContent = "Conectado";
+                document.getElementById("estadoChat").className = "conectado";
+            };
+            wsChat.onmessage = (event) => {
+                const datos = JSON.parse(event.data);
+                mostrarMensaje(datos);
+            };
+            wsChat.onclose = () => {
+                document.getElementById("estadoChat").textContent = "Desconectado";
+                document.getElementById("estadoChat").className = "desconectado";
+                setTimeout(conectarWebSockets, 3000);
+            };
+
+            // WebSocket 2: Estados de "escribiendo"
+            wsStatus = new WebSocket("ws://localhost:8086");
+            wsStatus.onopen = () => {
+                document.getElementById("estadoStatus").textContent = "Conectado";
+                document.getElementById("estadoStatus").className = "conectado";
+            };
+            wsStatus.onmessage = (event) => {
+                const datos = JSON.parse(event.data);
+                actualizarEstadoTyping(datos);
+            };
+            wsStatus.onclose = () => {
+                document.getElementById("estadoStatus").textContent = "Desconectado";
+                document.getElementById("estadoStatus").className = "desconectado";
+            };
+        }
+
+        function mostrarMensaje(datos) {
+            const div = document.createElement("div");
+            div.className = "mensaje";
+            const hora = new Date(datos.timestamp).toLocaleTimeString();
+            div.innerHTML = `
+                <span class="autor">${datos.user}</span>
+                <span class="hora">${hora}</span>
+                <div class="texto">${datos.text}</div>
+            `;
+            const contenedor = document.getElementById("mensajes");
+            contenedor.appendChild(div);
+            contenedor.scrollTop = contenedor.scrollHeight;
+        }
+
+        function actualizarEstadoTyping(datos) {
+            const { user, status } = datos;
+            if (status === "TYPING") {
+                typingUsers.set(user, true);
+            } else {
+                typingUsers.delete(user);
+            }
+            const lista = [...typingUsers.keys()];
+            const indicator = document.getElementById("typing");
+            if (lista.length > 0) {
+                indicator.textContent = lista.join(", ") + " está escribiendo...";
+            } else {
+                indicator.textContent = "";
+            }
+        }
+
+        async function enviarMensaje() {
+            const usuario = document.getElementById("usuario").value.trim();
+            const grupo = document.getElementById("grupo").value.trim();
+            const texto = document.getElementById("inputMensaje").value.trim();
+
+            if (!texto) return;
+
+            try {
+                await fetch("http://localhost:3001/message", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ user: usuario, group: grupo, text: texto })
+                });
+                document.getElementById("inputMensaje").value = "";
+            } catch (e) {
+                console.error("Error enviando mensaje:", e);
+            }
+        }
+
+        async function enviarEventoTyping() {
+            const usuario = document.getElementById("usuario").value.trim();
+            const grupo = document.getElementById("grupo").value.trim();
+            try {
+                await fetch("http://localhost:3002/typing", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ user: usuario, group: grupo })
+                });
+            } catch (e) {}
+        }
+
+        // Enviar evento de typing al escribir
+        document.getElementById("inputMensaje").addEventListener("keydown", (e) => {
+            if (e.key === "Enter") {
+                enviarMensaje();
+            } else {
+                enviarEventoTyping();
+            }
+        });
+
+        // Iniciar conexiones WebSocket
+        conectarWebSockets();
+    </script>
+</body>
+</html>

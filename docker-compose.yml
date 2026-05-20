@@ -1,0 +1,171 @@
+version: "3.8"
+
+networks:
+  chat-network:
+    driver: bridge
+
+volumes:
+  rabbitmq_data:
+  kafka_data:
+  zookeeper_data:
+
+services:
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: rabbitmq_soT
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    networks:
+      - chat-network
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.4.0
+    container_name: zookeeper
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    volumes:
+      - zookeeper_data:/var/lib/zookeeper/data
+    networks:
+      - chat-network
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "2181"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  kafka:
+    image: confluentinc/cp-kafka:7.4.0
+    container_name: kafka_stream
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    networks:
+      - chat-network
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+
+  chat_api:
+    build: ./chat_api
+    container_name: chat_api
+    ports:
+      - "3001:3001"
+    environment:
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq_soT:5672
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - chat-network
+    restart: on-failure
+
+  typing_api:
+    build: ./typing_api
+    container_name: typing_api
+    ports:
+      - "3002:3002"
+    environment:
+      KAFKA_BROKER: kafka:29092
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks:
+      - chat-network
+    restart: on-failure
+
+  chat_backend:
+    build: ./chat_backend
+    container_name: chat_backend
+    ports:
+      - "8085:8081"
+    environment:
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq_soT:5672
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - chat-network
+    restart: on-failure
+
+  typing_processor:
+    build: ./typing_processor
+    container_name: typing_processor
+    environment:
+      KAFKA_BROKER: kafka:29092
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq_soT:5672
+    depends_on:
+      kafka:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - chat-network
+    restart: on-failure
+
+  status_backend:
+    build: ./status_backend
+    container_name: status_backend
+    ports:
+      - "8086:8082"
+    environment:
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq_soT:5672
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - chat-network
+    restart: on-failure
+
+  audit_bridge:
+    build: ./audit_bridge
+    container_name: audit_bridge
+    environment:
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq_soT:5672
+      KAFKA_BROKER: kafka:29092
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    networks:
+      - chat-network
+    restart: on-failure
+
+  analytics_service:
+    build: ./analytics_service
+    container_name: analytics_service
+    environment:
+      KAFKA_BROKER: kafka:29092
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks:
+      - chat-network
+    restart: on-failure
